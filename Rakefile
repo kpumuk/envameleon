@@ -23,18 +23,25 @@ source_specification.platform = Gem::Platform::RUBY
 source_specification.files += Dir["ext/**/*.{c,rb}"]
 source_specification.extensions = ["ext/envameleon/extconf.rb"]
 
+native_build = ENV["ENVAMELEON_NATIVE_BUILD"] == "1"
+
 RakeCompilerDock.set_ruby_cc_version(*ENVAMELEON_RUBY_REQUIREMENTS)
 
-[*noop_specifications, source_specification].each do |portable_specification|
-  Gem::PackageTask.new(portable_specification).define
+unless native_build
+  [*noop_specifications, source_specification].each do |portable_specification|
+    Gem::PackageTask.new(portable_specification).define
+  end
 end
 
 Rake::ExtensionTask.new("envameleon/envameleon", specification) do |extension|
   extension.ext_dir = "ext/envameleon"
   extension.cross_compile = true
   extension.cross_platform = ENVAMELEON_NATIVE_PLATFORMS
+  extension.content_addressable = native_build
   extension.cross_compiling do |native_specification|
-    native_specification.required_ruby_version = ENVAMELEON_NATIVE_RUBY_REQUIREMENT
+    if !native_build || !native_specification.ruby_abi
+      native_specification.required_ruby_version = ENVAMELEON_NATIVE_RUBY_REQUIREMENT
+    end
     native_specification.files.reject! do |path|
       path.start_with?("assets/", "ext/") || path == "lib/envameleon/noop.rb"
     end
@@ -50,7 +57,7 @@ end
 
 namespace :gem do
   ENVAMELEON_NATIVE_PLATFORMS.each do |platform|
-    desc "Build the native gem for #{platform}"
+    desc "Build the multi-ABI and single-ABI gems for #{platform}"
     task platform do
       image_version = RakeCompilerDock::IMAGE_VERSION
       unless image_version == ENVAMELEON_NATIVE_IMAGE_VERSION
@@ -70,15 +77,20 @@ namespace :gem do
 
       command = <<~SH
         set -e
-        bundler_tmp=$(mktemp -d)
-        trap 'rm -rf "$bundler_tmp"' EXIT
-        bundler_gem="$bundler_tmp/bundler-#{bundler_version}.gem"
+        gem_tmp=$(mktemp -d)
+        trap 'rm -rf "$gem_tmp"' EXIT
+        rubygems_gem="$gem_tmp/rubygems-update-4.1.1.gem"
+        curl --fail --silent --show-error --location --output "$rubygems_gem" https://rubygems.org/downloads/rubygems-update-4.1.1.gem
+        printf '%s  %s\\n' '5e134b57c8998efdb4684da6ee30f348617196329e2ab9435a75e2b67450e9c2' "$rubygems_gem" | sha256sum --check
+        gem install --local --no-document "$rubygems_gem"
+        gem update --system 4.1.1 --local --no-document
+        bundler_gem="$gem_tmp/bundler-#{bundler_version}.gem"
         curl --fail --silent --show-error --location --output "$bundler_gem" https://rubygems.org/downloads/bundler-#{bundler_version}.gem
         printf '%s  %s\\n' '#{bundler_checksum}' "$bundler_gem" | sha256sum --check
         gem install --local --no-document "$bundler_gem"
         bundle _#{bundler_version}_ config set --local deployment true
         bundle _#{bundler_version}_ install --local
-        bundle _#{bundler_version}_ exec rake clean native:#{platform} #{gem_file}
+        ENVAMELEON_NATIVE_BUILD=1 bundle _#{bundler_version}_ exec rake clean native:#{platform} gem
       SH
 
       RakeCompilerDock.sh(

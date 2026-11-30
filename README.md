@@ -90,16 +90,17 @@ ENVameleon publishes precompiled native gems for its supported CRuby minors on:
 The macOS and Windows gems contain the documented pure-Ruby no-ops. There is no
 native code to compile on those systems. Linux is split into `-linux-gnu` and
 `-linux-musl` gems so a glibc binary is never mistaken for a musl binary. These
-native gems require RubyGems 3.3.22 or newer; musl users should use Bundler
+multi-ABI gems require RubyGems 3.3.22 or newer; musl users should use Bundler
 2.5.6 or newer.
 
-Each precompiled Linux gem contains a separate binary for every supported Ruby
-minor and has no extension build hook. When Linux runs a newer Ruby API,
-RubyGems or Bundler selects the generic source gem instead. That gem runs
-`extconf.rb` and requires a C compiler, Make, and the Ruby headers. macOS and
-Windows continue to select their compiler-free no-op gems. If neither a native
-nor source fallback applies on Linux, `require "envameleon"` fails closed
-instead of silently exposing the process environment.
+RubyGems and Bundler 4.1 or newer prefer a content-addressed gem containing
+only the binary for your Ruby minor. Older clients use the multi-ABI gem,
+which bundles every supported Ruby minor for that platform. Neither format
+needs a compiler. If there is no precompiled binary for your Ruby, the generic
+source gem runs `extconf.rb` and requires a C compiler, Make, and the Ruby
+headers. macOS and Windows continue to select their compiler-free no-op gems.
+If neither a native nor source fallback applies on Linux, `require "envameleon"`
+fails closed instead of silently exposing the process environment.
 
 Every GitHub release includes the gems and `SHA256SUMS`. Release gems also have
 GitHub build-provenance attestations, which can be checked with:
@@ -295,17 +296,21 @@ bundle exec rake gem
 ```
 
 Native builds run in a container image pinned by digest for each platform.
-The build downloads the Bundler version recorded in `Gemfile.lock` and verifies
-its SHA-256 checksum before installing or running it. Bundler then installs the
-remaining dependencies from the prepared local cache and checks their locked
-checksums. If a `rake-compiler-dock` update changes its image version, update the
-version and digests in [`.github/scripts/native_platforms.rb`](.github/scripts/native_platforms.rb)
+The build checks the SHA-256 checksums of RubyGems 4.1.1 and the Bundler version
+in `Gemfile.lock` before installing them. Bundler then checks the locked
+dependencies and installs them from the local cache. If a `rake-compiler-dock`
+update changes its image version, update the version and digests in
+[`.github/scripts/native_platforms.rb`](.github/scripts/native_platforms.rb)
 in the same change; native build tasks reject an image version mismatch.
+
+Each native build produces the platform's multi-ABI gem and one
+hash-named gem per supported Ruby ABI. Start with an empty `pkg` directory and
+run the verifier with RubyGems 4.1 or newer on the host:
 
 ```console
 bundle cache --all-platforms
 bundle exec rake gem:x86_64-linux-gnu
-ruby .github/scripts/verify_native_gem.rb pkg/envameleon-0.4.0-x86_64-linux-gnu.gem x86_64-linux-gnu
+ruby .github/scripts/verify_native_gem.rb pkg x86_64-linux-gnu
 ```
 
 ## License

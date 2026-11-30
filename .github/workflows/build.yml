@@ -34,6 +34,7 @@ jobs:
       - uses: ruby/setup-ruby@be3c7df29b3349ec6bcfc6b4792f1cf9f5237d18 # v1.343.0
         with:
           ruby-version: "4.0"
+          rubygems: "4.1.1"
           bundler-cache: true
       - name: Cache locked build dependencies
         if: matrix.target != 'portable'
@@ -41,12 +42,12 @@ jobs:
       - name: Build portable gems
         if: matrix.target == 'portable'
         run: bundle exec rake gem
-      - name: Build native gem
+      - name: Build multi-ABI and single-ABI gems
         if: matrix.target != 'portable'
         run: bundle exec rake "gem:$PLATFORM"
         env:
           PLATFORM: ${{ matrix.target }}
-      - name: Verify native gem metadata and binary architecture
+      - name: Verify native gem variants, hashes, and binaries
         if: matrix.target != 'portable'
         run: ruby .github/scripts/verify_native_gem.rb pkg "$PLATFORM"
         env:

@@ -68,7 +68,11 @@ module ENVameleon
 
     def load_specifications(directory)
       files = Dir[File.join(directory, "*.gem")].sort
-      specifications = files.map { |file| Gem::Package.new(file).spec }
+      # Legacy clients see the source and platform-named gems, not content addresses.
+      specifications = files.filter_map do |file|
+        specification = Gem::Package.new(file).spec
+        specification if File.basename(file) == specification.file_name
+      end
       platforms = specifications.map { |specification| specification.platform.to_s }
       expected_platforms = [ENVAMELEON_SOURCE_PLATFORM, *ENVAMELEON_NOOP_PLATFORMS, *ENVAMELEON_NATIVE_PLATFORMS]
 

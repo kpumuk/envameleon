@@ -147,11 +147,13 @@ jobs:
       - uses: ruby/setup-ruby@be3c7df29b3349ec6bcfc6b4792f1cf9f5237d18 # v1.343.0
         with:
           ruby-version: ${{ matrix.ruby }}
+          rubygems: "4.1.1"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: gem-${{ matrix.target.platform }}
           path: pkg
-      - run: ruby .github/scripts/test_native_gem.rb pkg
+      - name: Install and test both native gem variants
+        run: ruby .github/scripts/test_native_gem.rb pkg
         env:
           EXPECTED_PLATFORM: ${{ matrix.target.platform }}
 
@@ -184,13 +186,21 @@ jobs:
         with:
           name: gem-${{ matrix.target.platform }}
           path: pkg
-      - name: Install without a compiler and test native behavior
+      - name: Prepare RubyGems for the offline container
+        run: |
+          gem_file="$RUNNER_TEMP/rubygems-update-4.1.1.gem"
+          curl --fail --silent --show-error --location https://rubygems.org/downloads/rubygems-update-4.1.1.gem --output "$gem_file"
+          echo "5e134b57c8998efdb4684da6ee30f348617196329e2ab9435a75e2b67450e9c2  $gem_file" | sha256sum --check
+          gem unpack "$gem_file" --target "$RUNNER_TEMP"
+      - name: Install and test both native gem variants without a compiler
         run: >-
           docker run --rm --read-only --network none
           --cap-drop ALL --security-opt no-new-privileges
           --tmpfs /tmp:rw,exec,nosuid,size=32m
           --env EXPECTED_PLATFORM
+          --env RUBYLIB=/rubygems/lib
           --volume "$WORKSPACE:/work:ro"
+          --volume "$RUNNER_TEMP/rubygems-update-4.1.1:/rubygems:ro"
           --workdir /work
           "$RUBY_IMAGE"
           ruby .github/scripts/test_native_gem.rb pkg

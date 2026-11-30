@@ -11,39 +11,56 @@ module ENVameleon
   module ReleaseGems
     module_function
 
+    PLATFORMS = [ENVAMELEON_SOURCE_PLATFORM, *ENVAMELEON_NOOP_PLATFORMS, *ENVAMELEON_NATIVE_PLATFORMS].freeze
     ELF_MACHINES = {
       "aarch64" => /\bAArch64\b/,
       "x86_64" => /\bX86-64\b/
     }.freeze
 
-    def verify!(directory)
+    def package_files!(directory, platforms: PLATFORMS)
       files = Dir[File.join(directory, "*.gem")].sort
       abort "No gems found in #{directory}" if files.empty?
 
-      packages = files.to_h { |file| [Gem::Package.new(file).spec.platform.to_s, file] }
-      expected_platforms = [ENVAMELEON_SOURCE_PLATFORM, *ENVAMELEON_NOOP_PLATFORMS, *ENVAMELEON_NATIVE_PLATFORMS]
-      abort "Duplicate gem platforms found" unless packages.length == files.length
-      abort "Expected #{expected_platforms.sort}, got #{packages.keys.sort}" unless packages.keys.sort == expected_platforms.sort
-
-      versions = packages.values.map { |file| Gem::Package.new(file).spec.version }.uniq
-      abort "Gem versions differ: #{versions.join(", ")}" unless versions.one?
-
-      packages.each do |platform, file|
-        verify_package!(file, platform)
+      versions = []
+      packages = files.to_h do |file|
+        package = Gem::Package.new(file)
+        specification = package.spec
+        abort "Unexpected gem name in #{file}" unless specification.name == "envameleon"
+        abi = specification.ruby_abi if package.content_address
+        abort "Unexpected filename for #{file}" unless abi || File.basename(file) == specification.file_name
+        versions << specification.version
+        [[specification.platform.to_s, abi], file]
       end
+      abort "Duplicate gem platform and ABI found" unless packages.length == files.length
+      abort "Gem versions differ: #{versions.uniq.join(", ")}" unless versions.uniq.one?
 
-      files
+      expected = platforms.flat_map do |platform|
+        abis = ENVAMELEON_NATIVE_PLATFORMS.include?(platform) ? [nil, *ENVAMELEON_RUBY_API_VERSIONS] : [nil]
+        abis.map { |abi| [platform, abi] }
+      end
+      missing = expected - packages.keys
+      unexpected = packages.keys - expected
+      abort "Missing gems: #{missing.inspect}; unexpected gems: #{unexpected.inspect}" unless missing.empty? && unexpected.empty?
+      packages
+    end
+
+    def verify!(directory, platforms: PLATFORMS)
+      packages = package_files!(directory, platforms: platforms)
+      packages.each do |(platform, abi), file|
+        verify_package!(file, platform, abi: abi)
+      end
+      packages.values
     end
 
     def checksums(files)
       files.map { |file| "#{Digest::SHA256.file(file).hexdigest}  #{File.basename(file)}" }.join("\n") << "\n"
     end
 
-    def verify_package!(file, platform)
+    def verify_package!(file, platform, abi: nil)
       package = Gem::Package.new(file)
       specification = package.spec
       abort "Unexpected gem name in #{file}" unless specification.name == "envameleon"
-      abort "Unexpected filename for #{file}" unless File.basename(file) == specification.file_name
+      abort "Unexpected filename for #{file}" unless abi || File.basename(file) == specification.file_name
 
       case platform
       when ENVAMELEON_SOURCE_PLATFORM
@@ -51,8 +68,8 @@ module ENVameleon
       when *ENVAMELEON_NOOP_PLATFORMS
         verify_noop_specification!(specification, platform)
       else
-        verify_native_specification!(specification, platform)
-        verify_binaries!(package, platform)
+        verify_native_specification!(specification, platform, abi)
+        verify_binaries!(package, platform, abi)
       end
     end
 
@@ -82,30 +99,28 @@ module ENVameleon
       end
     end
 
-    def verify_native_specification!(specification, platform)
+    def verify_native_specification!(specification, platform, abi)
       abort "Native #{platform} gem has an extension build hook" unless specification.extensions.empty?
       abort "Native #{platform} gem contains build sources" if specification.files.any? { |path| path.start_with?("ext/") }
       abort "Native #{platform} gem contains non-runtime assets" if specification.files.any? { |path| path.start_with?("assets/") }
       abort "Native #{platform} gem contains the non-Linux no-op" if specification.files.include?("lib/envameleon/noop.rb")
-      unless specification.required_ruby_version == ENVAMELEON_NATIVE_RUBY_REQUIREMENT
+      requirement = abi ? Gem::Requirement.new("~> #{abi}.0") : ENVAMELEON_NATIVE_RUBY_REQUIREMENT
+      unless specification.required_ruby_version == requirement
         abort "Native #{platform} Ruby requirement differs: #{specification.required_ruby_version}"
       end
-
-      extension = platform.include?("darwin") ? "bundle" : "so"
-      expected_binaries = ENVAMELEON_RUBY_API_VERSIONS.map do |ruby_version|
-        "lib/envameleon/#{ruby_version}/envameleon.#{extension}"
-      end
-      actual_binaries = specification.files.grep(%r{\Alib/envameleon/\d+\.\d+/})
-      abort "Native #{platform} binaries differ: #{actual_binaries}" unless actual_binaries.sort == expected_binaries.sort
     end
 
-    def verify_binaries!(package, platform)
+    def verify_binaries!(package, platform, abi)
+      versions = abi ? [abi] : ENVAMELEON_RUBY_API_VERSIONS
+      expected = versions.map { |version| "lib/envameleon/#{version}/envameleon.so" }.sort
+      declared = package.spec.files.grep(/\.so\z/).sort
+      abort "Native #{platform} declares #{declared}, expected #{expected}" unless declared == expected
+
       Dir.mktmpdir("envameleon-verify-") do |directory|
         package.extract_files(directory)
-        extension = platform.include?("darwin") ? "bundle" : "so"
-        Dir[File.join(directory, "lib", "envameleon", "*", "envameleon.#{extension}")].each do |binary|
-          verify_binary!(binary, platform)
-        end
+        actual = Dir.glob("**/*.so", base: directory).sort
+        abort "Native #{platform} contains #{actual}, expected #{expected}" unless actual == expected
+        actual.each { |binary| verify_binary!(File.join(directory, binary), platform) }
       end
     end
 
