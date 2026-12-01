@@ -158,7 +158,8 @@ start. This makes `/proc/self/environ` truly zero-length. Linux requires the
 
 ## Process Inheritance
 
-Call a method before `fork` and each child inherits the changed proc view. Ruby
+Call a method before `fork` and each child inherits the changed proc view.
+`fork` copies the changed bytes and does not rebuild them from Ruby `ENV`. Ruby
 `ENV` remains available in the parent and children. The test suite checks this
 with a second fork for all three methods.
 
@@ -167,36 +168,48 @@ proc environment. That program must load ENVameleon and call a method itself.
 
 ### Forking servers
 
-You may call a method in the parent before it forks. You may also call it from a
-worker boot hook. These examples use scrubbing, which needs no extra right.
+Call the method in the parent before it forks. Workers inherit the changed view,
+and the parent no longer shows the secret.
+
+Do not rely on a worker boot hook alone. It changes only the worker. The parent
+runs as the same user, so anyone who can read the worker's files can also read
+`/proc/<parent pid>/environ`.
+
+These examples use scrubbing, which needs no extra right. In the Unicorn, Puma,
+and Karafka examples, a failed call stops the server before it starts work.
 
 #### Unicorn
 
+Call the method at the top of the Unicorn config file. The master evaluates it
+before it forks workers.
+
 ```ruby
+# config/unicorn.rb
 require "envameleon"
 
-after_fork do |_server, _worker|
-  ENV.scrub_proc_data
-end
+ENV.scrub_proc_data
 ```
 
 #### Puma
 
-Use `before_worker_boot` for cluster workers. In single mode, call the method
-during app boot.
+Call the method at the top of `config/puma.rb`. This works in single and
+cluster mode.
 
 ```ruby
+# config/puma.rb
 require "envameleon"
 
-before_worker_boot do
-  ENV.scrub_proc_data
-end
+ENV.scrub_proc_data
 ```
+
+Puma logs and ignores errors raised in `before_worker_boot`. A failed call
+there leaves the worker running with its environment visible.
 
 #### Sidekiq
 
 Standard Sidekiq uses threads. Its startup hook runs before work begins. Sidekiq
-Enterprise Swarm runs the hook in each child.
+Enterprise Swarm runs the hook in each child. The swarm parent is a separate
+process and keeps its own view. See [Security Limits](#security-limits).
 
 ```ruby
 require "envameleon"
@@ -208,15 +221,15 @@ end
 
 #### Karafka
 
-The `app.running` event runs in the server process. In Swarm mode, it runs in
-each forked node.
+Call the method at the top of `karafka.rb`. Both `karafka server` and the Swarm
+supervisor load this file before they start work. Swarm nodes inherit the
+changed view. The `app.running` event never runs in the Swarm supervisor.
 
 ```ruby
+# karafka.rb
 require "envameleon"
 
-Karafka::App.monitor.subscribe("app.running") do
-  ENV.scrub_proc_data
-end
+ENV.scrub_proc_data
 ```
 
 If a child calls `ENV.drop_proc_data`, it must still have the needed Linux right.
@@ -234,6 +247,12 @@ If a child calls `ENV.drop_proc_data`, it must still have the needed Linux right
 ENVameleon changes only what `/proc/self/environ` shows. It does not erase every
 copy of a secret. It gives no protection from memory disclosure, debuggers, or
 core dumps.
+
+ENVameleon changes only the process that calls it and the children it forks
+later. Any other process started with the secret still shows it in
+`/proc/<pid>/environ`. That includes the parent, PID 1 in a container, wrapper
+shells, and process managers. A process running as the same user can usually
+read those files. Start the app with `exec` so no wrapper shell stays behind.
 
 Dropping leaves the old bytes in memory. Masking keeps variable names and the
 outer bytes of each value. Short values remain fully visible. Scrubbing
