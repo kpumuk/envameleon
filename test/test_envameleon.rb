@@ -1,6 +1,10 @@
 # frozen_string_literal: true
 
+require "fileutils"
+require "open3"
+require "rbconfig"
 require "test/unit"
+require "tmpdir"
 
 class ENVameleonTest < Test::Unit::TestCase
   INITIAL_ENVIRONMENT = ENV.to_h
@@ -45,7 +49,7 @@ class ENVameleonTest < Test::Unit::TestCase
   def test_scrub_proc_data_survives_fork
     proc_data = fork_after(:scrub_proc_data)
 
-    assert_equal("\0".b * @proc_data.bytesize, proc_data) if proc_data
+    assert_equal(scrub(@proc_data), proc_data) if proc_data
   end
 
   def test_drop_proc_data_survives_fork
@@ -67,7 +71,7 @@ class ENVameleonTest < Test::Unit::TestCase
 
     proc_data = fork_after(:scrub_proc_data, process_name: "bad\nname")
 
-    assert_equal("\0".b * @proc_data.bytesize, proc_data)
+    assert_equal(scrub(@proc_data), proc_data)
   end
 
   def test_drop_proc_data_with_newline_in_process_name
@@ -76,6 +80,43 @@ class ENVameleonTest < Test::Unit::TestCase
     proc_data = fork_after(:drop_proc_data, privileged: true, process_name: "bad\nname")
 
     assert_empty(proc_data)
+  end
+
+  data("mask" => "mask_proc_data", "scrub" => "scrub_proc_data", "drop" => "drop_proc_data")
+  def test_startup_library_path_survives(method)
+    omit("Linux behavior only") unless @proc_data
+
+    extension = $LOADED_FEATURES.find { |path| path.end_with?("/envameleon.#{RbConfig::CONFIG.fetch("DLEXT")}") }
+    Dir.mktmpdir("envameleon-library-path-") do |directory|
+      directory = File.realpath(directory)
+      library = File.join(directory, "libenvameleon_loader_test.so")
+      # Reuse the built extension so the native gem tests need no compiler.
+      FileUtils.cp(extension, library)
+
+      # Do not preload Bundler: Fiddle can be a bundled gem, not a default gem.
+      stdout, stderr, status = Open3.capture3(
+        {"LD_LIBRARY_PATH" => directory, "RUBYOPT" => nil},
+        RbConfig.ruby, "-r", extension, "-r", "fiddle", "-e", <<~'RUBY', method, library
+          method, library = ARGV
+          startup_entry = "LD_LIBRARY_PATH=#{ENV.delete("LD_LIBRARY_PATH")}".b
+          begin
+            ENV.public_send(method)
+          rescue Errno::EPERM
+            raise unless method == "drop_proc_data"
+            exit 77
+          end
+
+          handle = Fiddle.dlopen(File.basename(library))
+          abort "did not load #{library}" unless File.foreach("/proc/self/maps").any? { |line| line.split(nil, 6)[5]&.chomp == library }
+          handle.close
+          puts File.binread("/proc/self/environ").split("\0").include?(startup_entry)
+        RUBY
+      )
+
+      omit("CAP_SYS_RESOURCE is required") if status.exitstatus == 77
+      assert_predicate(status, :success?, stderr)
+      assert_equal((method != "drop_proc_data").to_s, stdout.chomp)
+    end
   end
 
   private
@@ -123,10 +164,14 @@ class ENVameleonTest < Test::Unit::TestCase
   def mask(contents)
     contents.split("\0", -1).map do |entry|
       name, separator, value = entry.partition("=")
-      next entry if separator.empty? || value.bytesize < 3
+      next entry if name == "LD_LIBRARY_PATH" || separator.empty? || value.bytesize < 3
 
       "#{name}=#{value.byteslice(0)}#{"*".b * (value.bytesize - 2)}#{value.byteslice(-1)}"
     end
       .join("\0")
+  end
+
+  def scrub(contents)
+    contents.split("\0", -1).map { |entry| entry.start_with?("LD_LIBRARY_PATH=") ? entry : "\0".b * entry.bytesize }.join("\0")
   end
 end

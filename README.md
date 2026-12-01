@@ -119,7 +119,7 @@ ENV.mask_proc_data
 # SECRET=example becomes SECRET=e*****e in /proc/self/environ
 
 ENV.scrub_proc_data
-# /proc/self/environ now holds only NUL bytes
+# /proc/self/environ now holds NUL bytes except for any LD_LIBRARY_PATH entry
 
 ENV.drop_proc_data
 # /proc/self/environ is now zero bytes long
@@ -127,8 +127,8 @@ ENV.drop_proc_data
 
 | Method | Result in `/proc/self/environ` | File length | Permissions |
 | --- | --- | --- | --- |
-| `ENV.mask_proc_data` | Names plus the first and last value byte | Unchanged | None |
-| `ENV.scrub_proc_data` | NUL bytes | Unchanged | None |
+| `ENV.mask_proc_data` | Names plus the first and last value byte; `LD_LIBRARY_PATH` untouched | Unchanged | None |
+| `ENV.scrub_proc_data` | NUL bytes except for `LD_LIBRARY_PATH` | Unchanged | None |
 | `ENV.drop_proc_data` | Empty | Zero | `CAP_SYS_RESOURCE` |
 
 Choose the least power you need.
@@ -137,8 +137,14 @@ Choose the least power you need.
 > `ENV.drop_proc_data` requires `CAP_SYS_RESOURCE` on Linux. Without it, the
 > method raises `Errno::EPERM`.
 
-Masking works on raw bytes, not characters. It replaces all value bytes except
-the first and last with `*`. Values shorter than three bytes stay unchanged.
+Masking works on raw bytes, not characters. For entries it masks, it replaces
+all value bytes except the first and last with `*`. Values shorter than three
+bytes stay unchanged.
+
+Masking and scrubbing leave the original `LD_LIBRARY_PATH` entry visible on all
+Linux systems because the musl dynamic linker still uses its original bytes to
+find libraries. Changing or deleting the variable in Ruby's `ENV` does not
+change the original entry. Dropping hides it without rewriting the bytes.
 
 [Back to top](#readme-top).
 
@@ -168,8 +174,8 @@ proc environment. That program must load ENVameleon and call a method itself.
 
 ### Forking servers
 
-Call the method in the parent before it forks. Workers inherit the changed view,
-and the parent no longer shows the secret.
+Call the method in the parent before it forks so workers inherit the changed
+view. Scrubbing leaves `LD_LIBRARY_PATH` visible in both the parent and workers.
 
 Do not rely on a worker boot hook alone. It changes only the worker. The parent
 runs as the same user, so anyone who can read the worker's files can also read
@@ -255,8 +261,15 @@ shells, and process managers. A process running as the same user can usually
 read those files. Start the app with `exec` so no wrapper shell stays behind.
 
 Dropping leaves the old bytes in memory. Masking keeps variable names and the
-outer bytes of each value. Short values remain fully visible. Scrubbing
-overwrites the old proc range, but a secret may still exist elsewhere.
+outer bytes of masked values. Short values remain fully visible. Masking and
+scrubbing both leave `LD_LIBRARY_PATH` visible in `/proc/self/environ` if it was
+present at startup and has not already been overwritten.
+
+Code that saved a pointer into the original environment before Ruby started,
+such as the dynamic linker or a preloaded library, sees any bytes that masking
+or scrubbing rewrites, even though Ruby's `ENV` stays unchanged. Neither method
+can restore an entry that a long process title or other code has already
+overwritten.
 
 [Back to top](#readme-top).
 
