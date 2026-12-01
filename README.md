@@ -105,7 +105,7 @@ Every GitHub release includes the gems and `SHA256SUMS`. Release gems also have
 GitHub build-provenance attestations, which can be checked with:
 
 ```console
-gh attestation verify envameleon-0.2.0-x86_64-linux-gnu.gem --repo kpumuk/envameleon
+gh attestation verify envameleon-0.4.0-x86_64-linux-gnu.gem --repo kpumuk/envameleon
 ```
 
 [Back to top](#readme-top).
@@ -305,7 +305,7 @@ in the same change; native build tasks reject an image version mismatch.
 ```console
 bundle cache --all-platforms
 bundle exec rake gem:x86_64-linux-gnu
-ruby .github/scripts/verify_native_gem.rb pkg/envameleon-0.2.0-x86_64-linux-gnu.gem x86_64-linux-gnu
+ruby .github/scripts/verify_native_gem.rb pkg/envameleon-0.4.0-x86_64-linux-gnu.gem x86_64-linux-gnu
 ```
 
 ## License
