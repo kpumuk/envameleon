@@ -2,6 +2,7 @@
 
 #ifdef __linux__
 #include <errno.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -73,50 +74,64 @@ ensure_environment_is_detached(unsigned long env_start, unsigned long env_end)
     }
 }
 
-static VALUE
-scrub_proc_data(VALUE environment)
+static void
+rewrite_proc_data(bool mask)
 {
     unsigned long env_start;
     unsigned long env_end;
+    char *entry;
 
-    (void)environment;
     read_env_range(&env_start, &env_end);
     ensure_environment_is_detached(env_start, env_end);
-    memset((void *)env_start, 0, env_end - env_start);
+
+    for (entry = (char *)env_start; entry < (char *)env_end;) {
+        size_t remaining;
+        char *terminator;
+
+        if (*entry == '\0') {
+            entry++;
+            continue;
+        }
+
+        remaining = (char *)env_end - entry;
+        terminator = memchr(entry, '\0', remaining);
+
+        if (terminator == NULL) {
+            if (mask)
+                rb_raise(rb_eRuntimeError, "invalid environment data");
+            memset(entry, 0, remaining);
+            break;
+        }
+
+        /* musl's dynamic linker keeps a pointer to the original value. */
+        if (strncmp(entry, "LD_LIBRARY_PATH=", sizeof("LD_LIBRARY_PATH=") - 1) != 0) {
+            if (mask) {
+                char *equals = memchr(entry, '=', terminator - entry);
+
+                if (equals != NULL && terminator - equals > 3)
+                    memset(equals + 2, '*', terminator - equals - 3);
+            } else {
+                memset(entry, 0, terminator - entry);
+            }
+        }
+
+        entry = terminator + 1;
+    }
+}
+
+static VALUE
+scrub_proc_data(VALUE environment)
+{
+    (void)environment;
+    rewrite_proc_data(false);
     return Qnil;
 }
 
 static VALUE
 mask_proc_data(VALUE environment)
 {
-    unsigned long env_start;
-    unsigned long env_end;
-    char *entry;
-
     (void)environment;
-    read_env_range(&env_start, &env_end);
-    ensure_environment_is_detached(env_start, env_end);
-
-    for (entry = (char *)env_start; entry < (char *)env_end;) {
-        size_t remaining = (char *)env_end - entry;
-        char *terminator = memchr(entry, '\0', remaining);
-        char *equals;
-
-        if (terminator == NULL)
-            rb_raise(rb_eRuntimeError, "invalid environment data");
-
-        equals = memchr(entry, '=', terminator - entry);
-        if (equals != NULL) {
-            char *value = equals + 1;
-            size_t value_length = terminator - value;
-
-            if (value_length > 2)
-                memset(value + 1, '*', value_length - 2);
-        }
-
-        entry = terminator + 1;
-    }
-
+    rewrite_proc_data(true);
     return Qnil;
 }
 
