@@ -294,10 +294,13 @@ Build the macOS and Windows no-op gems and the Linux source fallback with:
 bundle exec rake gem
 ```
 
-Native builds run inside the versioned image selected by the
-checksum-locked `rake-compiler-dock` gem. The image installs the exact Bundler
-version recorded in `Gemfile.lock`; Bundler then validates its own locked
-checksum and installs every other dependency from the prepared local cache:
+Native builds run in a container image pinned by digest for each platform.
+The build downloads the Bundler version recorded in `Gemfile.lock` and verifies
+its SHA-256 checksum before installing or running it. Bundler then installs the
+remaining dependencies from the prepared local cache and checks their locked
+checksums. If a `rake-compiler-dock` update changes its image version, update the
+version and digests in [`.github/scripts/native_platforms.rb`](.github/scripts/native_platforms.rb)
+in the same change; native build tasks reject an image version mismatch.
 
 ```console
 bundle cache --all-platforms
