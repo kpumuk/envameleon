@@ -106,7 +106,7 @@ Every GitHub release includes the gems and `SHA256SUMS`. Release gems also have
 GitHub build-provenance attestations, which can be checked with:
 
 ```console
-gh attestation verify envameleon-0.4.0-x86_64-linux-gnu.gem --repo kpumuk/envameleon
+gh attestation verify envameleon-0.5.0-x86_64-linux-gnu.gem --repo kpumuk/envameleon
 ```
 
 [Back to top](#readme-top).
